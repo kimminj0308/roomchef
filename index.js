@@ -12,7 +12,7 @@ mongoose.connect(MONGO_URI)
   .then(() => console.log('🎉 몽고DB 연결 성공! (웹사이트 가동 준비 완료)'))
   .catch(err => console.error('❌ 몽고DB 연결 실패:', err));
 
-// ── 2. 데이터 설계도 ─────────────────────────────────────
+// ── 2. 데이터 설계도 (댓글 구조 추가됨) ───────────────────────
 const userSchema = new mongoose.Schema({
   username: { type: String, required: true, unique: true }, 
   password: { type: String, required: true },
@@ -32,6 +32,13 @@ const recipeSchema = new mongoose.Schema({
   likes: { type: Number, default: 0 },
   likedBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], 
   views: { type: Number, default: 0 }, 
+  // 👇 게시글 내부에 포함될 댓글 서브 도큐먼트 구조
+  comments: [{
+    authorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    authorNick: String,
+    content: String,
+    createdAt: { type: Date, default: Date.now }
+  }],
   createdAt: { type: Date, default: Date.now }
 });
 const Recipe = mongoose.model('Recipe', recipeSchema);
@@ -96,7 +103,6 @@ const css = `
 `;
 
 function page(title, body, user) {
-  // 상단바에 '내 정보' 링크 추가
   const topbarRight = user 
     ? `<span style="display:flex; align-items:center; gap:15px; font-size:0.9rem; font-weight:bold; color:#666;">
          ${user.nickname}님!
@@ -186,7 +192,7 @@ app.post('/login', wrap(async (req, res) => {
 
 app.get('/logout', (req, res) => req.session.destroy(() => res.redirect('/login')));
 
-// ⭐ 메인 화면 (여기에 실시간 스크립트 추가됨!)
+// ⭐ 메인 화면
 app.get('/main', requireLogin, wrap(async (req, res) => {
   const q = (req.query.q || '').trim();
   const tab = req.query.tab || 'all'; 
@@ -217,6 +223,7 @@ app.get('/main', requireLogin, wrap(async (req, res) => {
         <div style="display:flex; gap:12px; font-size:0.75rem; color:#999; margin-bottom:8px;">
           <span>✍️ ${r.authorNick}</span>
           <span>👀 ${r.views || 0}</span>
+          <span>💬 ${r.comments ? r.comments.length : 0}</span>
         </div>
         ${tagsHtml}
         <span class="ingredients">🥦 ${r.ingredient}</span>
@@ -290,7 +297,6 @@ app.get('/main', requireLogin, wrap(async (req, res) => {
         if (document.getElementById('realtime-alert')) return;
         const alertDiv = document.createElement('div');
         alertDiv.id = 'realtime-alert';
-        // 방구석 쉐프 테마 컬러(#e07b39)에 완벽하게 맞춘 팝업 디자인
         alertDiv.style = "position:fixed; top:-70px; left:50%; transform:translateX(-50%); background:#e07b39; color:white; padding:14px 28px; border-radius:30px; box-shadow:0 5px 20px rgba(224,123,57,0.4); font-weight:bold; font-size:15px; z-index:9999; cursor:pointer; transition:all 0.5s ease; display:flex; align-items:center; gap:8px;";
         alertDiv.innerHTML = '✨ 새로운 맛도리 레시피가 등록되었습니다! <span style="font-size:12px; background:rgba(0,0,0,0.15); padding:3px 8px; border-radius:15px;">보러가기 ➔</span>';
         document.body.appendChild(alertDiv);
@@ -308,7 +314,7 @@ app.get('/main', requireLogin, wrap(async (req, res) => {
   `, req.user));
 }));
 
-// ⭐ 레시피 상세 보기
+// ⭐ 레시피 상세 보기 (댓글 목록 및 폼 추가 완료!)
 app.get('/recipe/:id', requireLogin, wrap(async (req, res) => {
   const recipe = await Recipe.findById(req.params.id);
   if (!recipe) return res.redirect('/main');
@@ -322,10 +328,35 @@ app.get('/recipe/:id', requireLogin, wrap(async (req, res) => {
   const isLiked = req.user.favoriteRecipes.includes(recipe._id);
   const tagsHtml = (recipe.tags && recipe.tags.length > 0) ? `<div style="margin-bottom:20px;">${recipe.tags.map(t => `<span class="card-tag" style="font-size:0.9rem; padding:6px 12px;">#${t}</span>`).join('')}</div>` : '';
 
+  // 👇 댓글 목록 빌드 부분
+  const commentsHtml = (recipe.comments && recipe.comments.length > 0)
+    ? recipe.comments.map(c => {
+        const isCommentMine = c.authorId && c.authorId.toString() === req.user._id.toString();
+        // 본인이 작성한 댓글일 때만 삭제 버튼 활성화
+        const deleteBtn = isCommentMine 
+          ? `<form method="POST" action="/recipe/${recipe._id}/comment/${c._id}/delete" onsubmit="return confirm('댓글을 삭제할까요?')" style="margin:0;">
+               <button type="submit" style="background:none; border:none; color:#e57373; cursor:pointer; font-size:0.85rem; font-weight:600;">삭제</button>
+             </form>` 
+          : '';
+        return `
+          <div style="border-bottom:1px solid #eee; padding:14px 0; display:flex; justify-content:space-between; align-items:flex-start;">
+            <div>
+              <div style="font-size:0.9rem; font-weight:700; color:#333; margin-bottom:6px;">
+                🧡 ${c.authorNick} 
+                <span style="font-size:0.75rem; color:#aaa; font-weight:normal; margin-left:8px;">${new Date(c.createdAt).toLocaleDateString()} ${new Date(c.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+              </div>
+              <div style="font-size:0.95rem; color:#444; white-space:pre-wrap; line-height:1.5;">${c.content}</div>
+            </div>
+            ${deleteBtn}
+          </div>
+        `;
+      }).join('')
+    : '<p style="text-align:center; color:#bbb; padding:30px 0; font-size:0.9rem;">아직 댓글이 없습니다. 첫 댓글을 남겨보세요! 💬</p>';
+
   res.send(page(recipe.name, `
     <div class="content-inner">
       <div style="background:#fff; border-radius:16px; padding:32px; max-width:800px; margin:0 auto; box-shadow:0 2px 12px rgba(0,0,0,0.05);">
-        ${recipe.imageUrl ? `<img src="${recipe.imageUrl}" style="width:100%; max-height:450px; object-fit:cover; border-radius:12px; margin-bottom:24px; background:#f5f5f5;"/>` : ''}
+        ${recipe.imageUrl ? `<img src="${recipe.imageUrl}" style="width:100%; max-height:450px; object-fit:cover; border-radius:12px; margin-bottom:24px; background:#f5f5f5"/>` : ''}
         <h1 style="font-size:1.8rem; margin-bottom:12px; color:#222;">${recipe.name}</h1>
         <div style="display:flex; gap:16px; font-size:0.95rem; color:#777; margin-bottom:16px; border-bottom:1px solid #eee; padding-bottom:16px; flex-wrap:wrap;">
           <span>✍️ ${recipe.authorNick}</span>
@@ -342,7 +373,21 @@ app.get('/recipe/:id', requireLogin, wrap(async (req, res) => {
           <h3 style="font-size:1.15rem; margin-bottom:12px; color:#333;">🍳 조리 방법</h3>
           <div style="font-size:1.05rem; line-height:1.7; color:#444; white-space:pre-wrap;">${recipe.steps}</div>
         </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid #eee; padding-top:24px;">
+
+        <div style="margin-top:50px; border-top:2px solid #f4f4f4; padding-top:28px;">
+          <h3 style="font-size:1.15rem; margin-bottom:16px; color:#222;">💬 댓글 (${recipe.comments ? recipe.comments.length : 0})</h3>
+          
+          <form method="POST" action="/recipe/${recipe._id}/comment" style="display:flex; gap:10px; margin-bottom:24px;">
+            <input type="text" name="content" placeholder="레시피에 대한 소감이나 꿀팁을 댓글로 남겨보세요!" required style="margin:0; flex:1; border-radius:10px; padding:12px 16px; font-size:0.95rem;" />
+            <button class="btn" style="margin:0; width:auto; padding:0 24px; border-radius:10px; font-size:0.95rem;">등록</button>
+          </form>
+
+          <div style="background:#fbfbfb; border-radius:14px; padding:0 20px; border:1px solid #f1f1f1;">
+            ${commentsHtml}
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid #eee; padding-top:24px; margin-top:40px;">
           <button onclick="location.href='/main'" class="btn" style="width:auto; margin-top:0; background:#f0f0f0; color:#555; padding:10px 24px;">목록</button>
           <div style="display:flex; gap:10px;">
             ${isMine ? `
@@ -362,6 +407,44 @@ app.get('/recipe/:id', requireLogin, wrap(async (req, res) => {
       </div>
     </div>
   `, req.user));
+}));
+
+// ⭐ [새 라우트] 댓글 작성 처리 기능
+app.post('/recipe/:id/comment', requireLogin, wrap(async (req, res) => {
+  const recipeId = req.params.id;
+  const { content } = req.body;
+  
+  if (!content || content.trim() === '') return res.redirect(`/recipe/${recipeId}`);
+  
+  // 해당 레시피 배열 구조(comments)에 새로운 댓글 도큐먼트 추가하기
+  await Recipe.findByIdAndUpdate(recipeId, {
+    $push: {
+      comments: {
+        authorId: req.user._id,
+        authorNick: req.user.nickname,
+        content: content.trim()
+      }
+    }
+  });
+  
+  res.redirect(`/recipe/${recipeId}`);
+}));
+
+// ⭐ [새 라우트] 댓글 삭제 처리 기능
+app.post('/recipe/:id/comment/:commentId/delete', requireLogin, wrap(async (req, res) => {
+  const { id, commentId } = req.params;
+  
+  const recipe = await Recipe.findById(id);
+  if (!recipe) return res.redirect('/main');
+  
+  // 댓글 하위 아이디를 조회해서 본인 검증 후 제거 연산
+  const comment = recipe.comments.id(commentId);
+  if (comment && comment.authorId.toString() === req.user._id.toString()) {
+    recipe.comments.pull(commentId);
+    await recipe.save();
+  }
+  
+  res.redirect(`/recipe/${id}`);
 }));
 
 app.post('/like/:id', requireLogin, wrap(async (req, res) => {
@@ -502,7 +585,7 @@ app.get('/mypage', requireLogin, wrap(async (req, res) => {
     <div class="content-inner">
       <div style="display:flex; gap:30px; flex-wrap:wrap; align-items:flex-start;">
         
-        <div class="form-box" style="flex:1; min-width:300px; background:#fff; border-radius:16px; padding:32px; box-shadow:0 2px 12px rgba(0,0,0,0.06);">
+        <div class="form-box" style="flex:1; min-width:300px; background:#fff; border-radius:166px; padding:32px; box-shadow:0 2px 12px rgba(0,0,0,0.06);">
           <h2 style="margin-bottom:24px; border-bottom:2px solid #eee; padding-bottom:10px;">⚙️ 회원정보 수정</h2>
           ${successMsg}
           ${errorMsg}
@@ -561,10 +644,8 @@ app.post('/mypage/update', requireLogin, wrap(async (req, res) => {
   const { currentPassword, newNickname, newPassword } = req.body;
   const user = await User.findById(req.user._id);
 
-  // 1. 비밀번호 확인
   if (user.password !== currentPassword) return res.redirect('/mypage?error=pw');
 
-  // 2. 닉네임이나 비밀번호 변경 적용
   const oldNickname = user.nickname;
   user.nickname = newNickname.trim();
   if (newPassword && newPassword.trim() !== '') {
@@ -572,7 +653,6 @@ app.post('/mypage/update', requireLogin, wrap(async (req, res) => {
   }
   await user.save();
 
-  // 3. 디테일 끝판왕: 닉네임을 바꿨으면, 기존에 썼던 레시피들의 '작성자 이름(authorNick)'도 싹 바꿔주기!
   if (oldNickname !== user.nickname) {
     await Recipe.updateMany({ authorId: user._id }, { authorNick: user.nickname });
   }
@@ -585,13 +665,9 @@ app.post('/mypage/leave', requireLogin, wrap(async (req, res) => {
   const { leavePassword } = req.body;
   const user = await User.findById(req.user._id);
 
-  // 1. 비밀번호 확인
   if (user.password !== leavePassword) return res.redirect('/mypage?error=pw');
 
-  // 2. 디테일 끝판왕: 내가 쓴 모든 레시피 먼저 깔끔하게 지우기 (DB 쓰레기 데이터 방지)
   await Recipe.deleteMany({ authorId: user._id });
-
-  // 3. 내 계정 삭제 및 로그아웃
   await User.findByIdAndDelete(user._id);
   req.session.destroy(() => res.redirect('/login'));
 }));
